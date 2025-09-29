@@ -35,6 +35,8 @@ For committees:
 
 ## Usage scripts
 
+
+
 These require you to have a way of running Python 3 with some third-party libraries installed. Run with a command in the form of `python3 script-name.py`
 
 Update data for 2024 races
@@ -46,3 +48,19 @@ Script logs 'raw' outputs to non-version-controlled `raw/2024` folder, as well a
 - contributions.csv — itemized list of contributions available from CERS
 - expenditures.csv - itemized list of expenditures
 - summary.json - totals and other summary information for specific entities and reports
+
+## Virtual environment
+
+Initialize Python virtual environment:
+```
+# On macOS/Linux or other Unix-like operating systems:
+python3.13 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+Activate
+```
+source .venv/bin/activate
+```
