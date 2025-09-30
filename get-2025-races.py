@@ -13,6 +13,7 @@ YEAR = '2025'
 
 # These RACE_CODES are the officeCode from CERS data payload
 MAYOR_RACE_CODE = '185'
+CITY_COUNCIL_CODE = '6' # Also includes city commission races
 
 # # PACS
 # committees = cers.get_committees_with_spending(cycle=YEAR)
@@ -29,6 +30,13 @@ candidates.export(f'raw/{YEAR}/mayor')
 candidate_cleaner.clean(
     raw_directory=f'raw/{YEAR}/mayor',
     out_path=f'cleaned/{YEAR}/mayor',
+)
+
+candidates = cers.get_candidates_by_race(YEAR, CITY_COUNCIL_CODE)
+candidates.export(f'raw/{YEAR}/city-council')
+candidate_cleaner.clean(
+    raw_directory=f'raw/{YEAR}/city-council',
+    out_path=f'cleaned/{YEAR}/city-council',
 )
 
 # Log completion time
