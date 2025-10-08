@@ -24,14 +24,12 @@ CITY_COUNCIL_CODE = '6' # Also includes city commission races
 # )
 
 # Municipal candidates
-
 candidates = cers.get_candidates_by_race(YEAR, MAYOR_RACE_CODE)
 candidates.export(f'raw/{YEAR}/mayor')
 candidate_cleaner.clean(
     raw_directory=f'raw/{YEAR}/mayor',
     out_path=f'cleaned/{YEAR}/mayor',
 )
-
 candidates = cers.get_candidates_by_race(YEAR, CITY_COUNCIL_CODE)
 candidates.export(f'raw/{YEAR}/city-council')
 candidate_cleaner.clean(
