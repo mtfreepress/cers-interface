@@ -17,7 +17,9 @@ for year in YEARS:
     committees.export(f'raw/{year}/committees')
     committee_cleaner.clean(
         raw_directory=f'raw/{year}/committees',
-        out_path=f'cleaned/{year}/committees', 
+        cache_directory=f'cache/{year}/committees',
+        out_path=f'cleaned/{year}/committees',
+        cycle=year,
     )
 
 # For testing on specific committees

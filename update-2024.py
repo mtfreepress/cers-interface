@@ -34,7 +34,9 @@ committees = cers.get_committees_with_spending(cycle=YEAR)
 committees.export(f'raw/{YEAR}/committees')
 committee_cleaner.clean(
     raw_directory=f'raw/{YEAR}/committees',
-    out_path=f'cleaned/{YEAR}/committees', 
+    cache_directory=f'cache/{YEAR}/committees',
+    out_path=f'cleaned/{YEAR}/committees',
+    cycle=YEAR,
 )
 
 # Legislative candidates
@@ -42,7 +44,9 @@ legislative = cers.get_legislative_candidates(cycle=YEAR)
 legislative.export(f'raw/{YEAR}/leg')
 candidate_cleaner.clean(
     raw_directory=f'raw/{YEAR}/leg',
-    out_path=f'cleaned/{YEAR}/leg', 
+    cache_directory=f'cache/{YEAR}/leg',
+    out_path=f'cleaned/{YEAR}/leg',
+    cycle=YEAR,
 )
 
 # Statewide races
@@ -52,7 +56,9 @@ for key in STATEWIDE_RACE_CODES:
     candidates.export(f'raw/{YEAR}/{key}')
     candidate_cleaner.clean(
         raw_directory=f'raw/{YEAR}/{key}',
+        cache_directory=f'cache/{YEAR}/{key}',
         out_path=f'cleaned/{YEAR}/{key}',
+        cycle=YEAR,
     )
     
 # State districts
@@ -62,7 +68,9 @@ for key in STATE_DISTRICT_RACE_CODES:
     candidates.export(f'raw/{YEAR}/{key}')
     candidate_cleaner.clean(
         raw_directory=f'raw/{YEAR}/{key}',
+        cache_directory=f'cache/{YEAR}/{key}',
         out_path=f'cleaned/{YEAR}/{key}',
+        cycle=YEAR,
     )
 
 # Log completion time

@@ -16,7 +16,9 @@ legislative = cers.get_legislative_candidates(cycle=YEAR)
 legislative.export(f'raw/{YEAR}/leg')
 candidate_cleaner.clean(
     raw_directory=f'raw/{YEAR}/leg',
-    out_path=f'cleaned/{YEAR}/leg', 
+    cache_directory=f'cache/{YEAR}/leg',
+    out_path=f'cleaned/{YEAR}/leg',
+    cycle=YEAR,
 )
 
 # Log completion time

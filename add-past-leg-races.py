@@ -50,7 +50,9 @@ for year in YEARS:
     legislative.export(f'raw/{year}/leg')
     candidate_cleaner.clean(
         raw_directory=f'raw/{year}/leg',
-        out_path=f'cleaned/{year}/leg', 
+        cache_directory=f'cache/{year}/leg',
+        out_path=f'cleaned/{year}/leg',
+        cycle=year,
     )
 
 # # Testing for specific hangup
