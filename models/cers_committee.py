@@ -16,6 +16,7 @@ Ref: https://blog.hartleybrody.com/web-scraping-cheat-sheet/
 import requests
 import pandas as pd
 from io import StringIO
+import time
 
 from datetime import date
 from datetime import datetime
@@ -29,6 +30,44 @@ from bs4 import BeautifulSoup
 
 from models.cers_report import Report
 
+
+def _request_with_retry(session, method, url, payload=None, params=None, timeout=120, retries=4, backoff=1.5):
+    last_error = None
+    for attempt in range(1, retries + 1):
+        try:
+            response = session.request(
+                method,
+                url,
+                data=payload,
+                params=params,
+                timeout=timeout,
+            )
+            if response.status_code in [429, 500, 502, 503, 504]:
+                raise requests.exceptions.HTTPError(
+                    f'Retryable HTTP status {response.status_code}',
+                    response=response,
+                )
+            response.raise_for_status()
+            return response
+        except requests.exceptions.HTTPError as err:
+            status_code = err.response.status_code if err.response is not None else None
+            if status_code not in [429, 500, 502, 503, 504]:
+                raise
+            last_error = err
+        except (requests.exceptions.Timeout,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.RequestException) as err:
+            last_error = err
+
+        if attempt < retries:
+            wait_seconds = backoff ** (attempt - 1)
+            print(f'--- Network retry {attempt}/{retries} for {method} {url}: {last_error}. Retrying in {wait_seconds:.1f}s')
+            time.sleep(wait_seconds)
+        else:
+            print(f'--- Network request failed after {retries} attempts for {method} {url}')
+
+    raise RuntimeError(f'Failed request to {url}') from last_error
+
 class CommitteeList:
     """List of committees from specific search"""
 
@@ -37,6 +76,7 @@ class CommitteeList:
                  filterStatuses=False,
                  filterFunction=None,
                  excludeCommittees=[],
+                 resumeFromCache=False,
                  cachePath='cache/committees',
                  checkCache=True, writeCache=True,
                  ):
@@ -50,17 +90,41 @@ class CommitteeList:
         if len(excludeCommittees) > 0:
             committee_list = [
                 c for c in committee_list if c['committeeId'] not in excludeCommittees]
-        self.committees = [Committee(c,
-                                     fetchReports=fetchReports,
-                                     fetchFullReports=fetchFullReports,
-                                     cachePath=cachePath,
-                                     checkCache=checkCache,
-                                     writeCache=writeCache
-                                     ) for c in committee_list]
+
+        if resumeFromCache:
+            original_count = len(committee_list)
+            committee_list = [
+                c for c in committee_list
+                if not self._committee_has_cached_output(c, cachePath)
+            ]
+            skipped_count = original_count - len(committee_list)
+            print(f'-- Resume mode enabled: skipping {skipped_count} already-cached committees')
+
+        self.committees = []
+        for committee_data in committee_list:
+            try:
+                self.committees.append(Committee(
+                    committee_data,
+                    fetchReports=fetchReports,
+                    fetchFullReports=fetchFullReports,
+                    cachePath=cachePath,
+                    checkCache=checkCache,
+                    writeCache=writeCache,
+                ))
+            except Exception as err:
+                print(f"--- Skipping committee {committee_data.get('committeeId')} ({committee_data.get('committeeName')}) due to error: {err}")
         if fetchReports and fetchFullReports:
             self.contributions = self._get_contributions()
             self.expenditures = self._get_expenditures()
             print(f'{len(self.committees)} committees compiled with {len(self.contributions)} contributions and {len(self.expenditures)} expenditures')
+
+    def _committee_slug(self, committee):
+        return str(committee['committeeId']) + '-' + committee['committeeName'].strip().replace(' ', '-').replace(',', '').replace('/','-')
+
+    def _committee_has_cached_output(self, committee, cachePath):
+        slug = self._committee_slug(committee)
+        summary_path = os.path.join(cachePath, slug, f'{slug}-summary.json')
+        return os.path.isfile(summary_path)
 
     def _fetch_committee_list(
         self, search, raw=False, filterStatuses=False
@@ -72,8 +136,8 @@ class CommitteeList:
         https://cers-ext.mt.gov/CampaignTracker/public/searchResults/listFinancialCommitteeResults?sEcho=1&iColumns=4&sColumns=&iDisplayStart=0&iDisplayLength={max_committees}&mDataProp_0=checked&mDataProp_1=committeeName&mDataProp_2=electionYear&mDataProp_3=committeeTypeDescr&sSearch=&bRegex=false&sSearch_0=&bRegex_0=false&bSearchable_0=true&sSearch_1=&bRegex_1=false&bSearchable_1=true&sSearch_2=&bRegex_2=false&bSearchable_2=true&sSearch_3=&bRegex_3=false&bSearchable_3=true&iSortCol_0=0&sSortDir_0=asc&iSortingCols=1&bSortable_0=false&bSortable_1=true&bSortable_2=true&bSortable_3=true&_=1665677891038
         """
 
-        session.post(committee_search_url, search)
-        r = session.get(committee_list_url)
+        _request_with_retry(session, 'POST', committee_search_url, payload=search)
+        r = _request_with_retry(session, 'GET', committee_list_url)
         full = r.json()['aaData']
 
         if raw:
@@ -155,11 +219,19 @@ class Committee:
         if (fetchReports and fetchFullReports):
             print(
                 f'## Fetching {len(self.raw_reports)} finance reports for {self.name} ({self.id})')
-            self.finance_reports = [Report(r,
-                                           cachePath=cachePath,
-                                           checkCache=checkCache,
-                                           writeCache=writeCache, fetchFullReports=fetchFullReports
-                                           ) for r in self.raw_reports]
+            self.finance_reports = []
+            for report_data in self.raw_reports:
+                try:
+                    self.finance_reports.append(Report(
+                        report_data,
+                        cachePath=cachePath,
+                        checkCache=checkCache,
+                        writeCache=writeCache,
+                        fetchFullReports=fetchFullReports,
+                    ))
+                except Exception as err:
+                    print(
+                        f"--- Skipping report {report_data.get('reportId')} ({report_data.get('formTypeCode')}) for committee {self.id}: {err}")
             self.summary = self._get_summary()
             self.contributions = self._get_contributions()
             self.expenditures = self._get_expenditures()
@@ -184,8 +256,8 @@ class Committee:
         }
 
         session = requests.Session()
-        session.post(post_url, post_payload)
-        r = session.get(get_url)
+        _request_with_retry(session, 'POST', post_url, payload=post_payload)
+        r = _request_with_retry(session, 'GET', get_url)
         full = r.json()['aaData']
         if raw:
             return full

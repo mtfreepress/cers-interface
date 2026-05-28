@@ -94,7 +94,7 @@ class Interface:
         print('Num:', len(committees.list_committees()))
         print(committees.list_committees())
 
-    def get_committees_with_spending(self, cycle, excludeCommittees=[1895]):
+    def get_committees_with_spending(self, cycle, excludeCommittees=[1895], resumeFromCache=False):
         """Returns list of committees with reported spending in given election cycle
         cycle="2022" or "2024"
         excludeCommittees= list of commitees to exclude
@@ -107,7 +107,8 @@ class Interface:
         return CommitteeList(
             search,
             cachePath=f'cache/{cycle}/committees',
-            excludeCommittees=excludeCommittees
+            excludeCommittees=excludeCommittees,
+            resumeFromCache=resumeFromCache,
         )
     
     def get_legislative_candidates(self, cycle, excludeCandidates=[], filterStatuses=ACTIVE_STATUSES):

@@ -1,6 +1,7 @@
 import requests
 import pandas as pd
 from io import StringIO
+import time
 
 from datetime import date
 from datetime import datetime
@@ -66,6 +67,84 @@ class Report:
                 os.makedirs(cachePath)
             self.export(filePath)
 
+    def _request_with_retry(self, session, method, url, payload=None, params=None, timeout=120, retries=4, backoff=1.5):
+        """Retry transient request failures to improve scraper reliability."""
+        last_error = None
+        for attempt in range(1, retries + 1):
+            try:
+                response = session.request(
+                    method,
+                    url,
+                    data=payload,
+                    params=params,
+                    timeout=timeout,
+                )
+                if response.status_code in [429, 500, 502, 503, 504]:
+                    raise requests.exceptions.HTTPError(
+                        f'Retryable HTTP status {response.status_code}',
+                        response=response,
+                    )
+                response.raise_for_status()
+                return response
+            except requests.exceptions.HTTPError as err:
+                status_code = err.response.status_code if err.response is not None else None
+                if status_code not in [429, 500, 502, 503, 504]:
+                    raise
+                last_error = err
+                if attempt < retries:
+                    wait_seconds = backoff ** (attempt - 1)
+                    print(f'--- Network retry {attempt}/{retries} for {method} {url}: {err}. Retrying in {wait_seconds:.1f}s')
+                    time.sleep(wait_seconds)
+                else:
+                    print(f'--- Network request failed after {retries} attempts for {method} {url}')
+            except (requests.exceptions.Timeout,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.RequestException) as err:
+                last_error = err
+                if attempt < retries:
+                    wait_seconds = backoff ** (attempt - 1)
+                    print(f'--- Network retry {attempt}/{retries} for {method} {url}: {err}. Retrying in {wait_seconds:.1f}s')
+                    time.sleep(wait_seconds)
+                else:
+                    print(f'--- Network request failed after {retries} attempts for {method} {url}')
+
+        raise RuntimeError(f'Failed request to {url}') from last_error
+
+    def _empty_summary(self):
+        return {
+            'report_start_date': self.start_date,
+            'report_end_date': self.end_date,
+            'previous report': {'total': 0.0},
+            'Receipts': {'primary': 0.0, 'general': 0.0, 'total': 0.0},
+            'Expenditures': {'primary': 0.0, 'general': 0.0, 'total': 0.0},
+            'Ending Balance': {'primary': 0.0, 'general': 0.0, 'total': 0.0},
+        }
+
+    def _build_summary_from_html(self, html_text, parse_row_method):
+        soup = BeautifulSoup(html_text, 'html.parser')
+        summary_div = soup.find('div', id='summaryAccordionId')
+        if summary_div is None:
+            return None
+
+        table = summary_div.find('table')
+        if table is None:
+            return None
+
+        labels = [
+            'previous report',
+            'Receipts',
+            'Expenditures',
+            'Ending Balance',
+        ]
+
+        parsed = {}
+        for label in labels:
+            parsed[label] = parse_row_method(table, label)
+
+        parsed['report_start_date'] = self.start_date
+        parsed['report_end_date'] = self.end_date
+        return parsed
+
     def _get_cached_data(self, file_path):
         print(
             f'--- From cache, loading {self.type} {self.start_date}-{self.end_date} ({self.id})')
@@ -74,8 +153,8 @@ class Report:
 
         if (('data' in cache) and (cache['data']['amendedDate'] == self.data['amendedDate'])):
             self.summary = cache['summary']
-            self.contributions = pd.read_json(cache['contributions'])
-            self.expenditures = pd.read_json(cache['expenditures'])
+            self.contributions = pd.read_json(StringIO(cache['contributions']))
+            self.expenditures = pd.read_json(StringIO(cache['expenditures']))
             self.unitemized_contributions = self._calc_unitemized_contributions()
         else:
             print(f'----- Actually, amendment found on {self.id}')
@@ -107,23 +186,16 @@ class Report:
             'searchPage': 'public'
         }
         session = requests.Session()
-        p = session.post(post_url, post_payload)
+        p = self._request_with_retry(session, 'POST', post_url, payload=post_payload)
         text = p.text
 
         # Parse report
-        soup = BeautifulSoup(text, 'html.parser')
-        labels = [
-            'previous report',
-            'Receipts',
-            'Expenditures',
-            'Ending Balance',
-        ]
-        table = soup.find('div', id='summaryAccordionId').find('table')
-        parsed = {label: self._committee_parse_html_get_row(
-            table, label) for label in labels}
-        parsed['report_start_date'] = self.start_date
-        parsed['report_end_date'] = self.end_date
-        self.summary = parsed
+        summary = self._build_summary_from_html(text, self._committee_parse_html_get_row)
+        if summary is None:
+            print(f'--- Warning: missing summary table for C4 report {self.id}, using defaults')
+            self.summary = self._empty_summary()
+        else:
+            self.summary = summary
 
         if self.fetchFullReports:
             self.contributions = self._fetch_form_schedule(
@@ -175,34 +247,34 @@ class Report:
                 'searchPage': 'public'
             }
         session = requests.Session()
-        session.post(post_url, post_payload)
+        self._request_with_retry(session, 'POST', post_url, payload=post_payload)
 
         # C7 reports contain a bunch of different tables - need to parse each individually
         detail_url = 'https://cers-ext.mt.gov/CampaignTracker/public/viewFinanceReport/financeRepDetailList'
 
-        individual_raw = session.post(detail_url, {'listName': "individual"})
+        individual_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "individual"})
         individual = self._parse_c7_table(individual_raw)
 
-        committees_raw = session.post(detail_url, {'listName': "committee"})
+        committees_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "committee"})
         committees = self._parse_c7_table(committees_raw)
 
-        loans_raw = session.post(detail_url, {'listName': "loan"})
+        loans_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "loan"})
         loans = self._parse_c7_table(loans_raw)
 
         # For time being, just check other categories are null
-        candidate_raw = session.post(detail_url, {'listName': "candidate"})
+        candidate_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "candidate"})
         if (candidate_raw.json() != []):
             print('## Need to handle C7 candidate self contributions')
 
-        fundraisers_raw = session.post(detail_url, {'listName': "fundraisers"})
+        fundraisers_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "fundraisers"})
         if (fundraisers_raw.json() != []):
             print('## Need to handle C7 fundraiers')
 
-        refunds_raw = session.post(detail_url, {'listName': "refunds"})
+        refunds_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "refunds"})
         if (refunds_raw.json() != []):
             print('## Need to handle C7 refunds')
 
-        payments_raw = session.post(detail_url, {'listName': "payment"})
+        payments_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "payment"})
         if (payments_raw.json() != []):
             print('## Need to handle C7 payments')
 
@@ -264,24 +336,24 @@ class Report:
         #     'searchPage': 'public'
         # }
         session = requests.Session()
-        session.post(post_url, post_payload)
+        self._request_with_retry(session, 'POST', post_url, payload=post_payload)
 
         detail_url = 'https://cers-ext.mt.gov/CampaignTracker/public/viewFinanceReport/financeRepDetailList'
 
-        expenditures_raw = session.post(
-            detail_url, {'listName': "expendOther"})
+        expenditures_raw = self._request_with_retry(
+            session, 'POST', detail_url, payload={'listName': "expendOther"})
         expenditures = self._parse_c7e_table(expenditures_raw)
 
         # Unhandled for now
-        candidate_raw = session.post(detail_url, {'listName': "candidate"})
+        candidate_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "candidate"})
         if (candidate_raw.json() != []):
             print('## Need to handle C7E candidate expenditures')
 
-        pettycash_raw = session.post(detail_url, {'listName': "pettyCash"})
+        pettycash_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "pettyCash"})
         if (pettycash_raw.json() != []):
             print('## Need to handle C7E petty cash')
 
-        debt_raw = session.post(detail_url, {'listName': "debtLoan"})
+        debt_raw = self._request_with_retry(session, 'POST', detail_url, payload={'listName': "debtLoan"})
         if (debt_raw.json() != []):
             print('## Need to handle debts --')
 
@@ -327,23 +399,16 @@ class Report:
             'searchPage': 'public'
         }
         session = requests.Session()
-        p = session.post(post_url, post_payload)
+        p = self._request_with_retry(session, 'POST', post_url, payload=post_payload)
         text = p.text
 
         # Parse report
-        soup = BeautifulSoup(text, 'html.parser')
-        labels = [
-            'previous report',
-            'Receipts',
-            'Expenditures',
-            'Ending Balance',
-        ]
-        table = soup.find('div', id='summaryAccordionId').find('table')
-        parsed = {label: self._committee_parse_html_get_row(
-            table, label) for label in labels}
-        parsed['report_start_date'] = self.start_date
-        parsed['report_end_date'] = self.end_date
-        self.summary = parsed
+        summary = self._build_summary_from_html(text, self._committee_parse_html_get_row)
+        if summary is None:
+            print(f'--- Warning: missing summary table for C6 report {self.id}, using defaults')
+            self.summary = self._empty_summary()
+        else:
+            self.summary = summary
 
         if self.fetchFullReports:
             self.contributions = self._fetch_form_schedule(
@@ -380,23 +445,15 @@ class Report:
                 'searchPage': 'public'
             }
             session = requests.Session()
-            p = session.post(post_url, post_payload)
+            p = self._request_with_retry(session, 'POST', post_url, payload=post_payload)
             text = p.text
 
         # Parse report
-        soup = BeautifulSoup(text, 'html.parser')
-        labels = [
-            'previous report',
-            'Receipts',
-            'Expenditures',
-            'Ending Balance',
-        ]
-        table = soup.find('div', id='summaryAccordionId').find('table')
-        parsed = {label: self._parse_html_get_row(
-            table, label) for label in labels}
-        parsed['report_start_date'] = self.start_date
-        parsed['report_end_date'] = self.end_date
-        return parsed
+        summary = self._build_summary_from_html(text, self._parse_html_get_row)
+        if summary is None:
+            print(f'--- Warning: missing summary table for report {self.id}, using defaults')
+            return self._empty_summary()
+        return summary
 
     # def _fetch_contributions_schedule(self):
     #     return self._fetch_c5_schedule('A')
@@ -453,9 +510,14 @@ class Report:
             }
 
             session = requests.Session()
-            p = session.post(post_url, post_payload, timeout=480)
-            if 'fileName' in p.json():
-                r = session.get(get_url, params=p.json())
+            p = self._request_with_retry(session, 'POST', post_url, payload=post_payload, timeout=480)
+            try:
+                download_params = p.json()
+            except ValueError:
+                download_params = {}
+
+            if 'fileName' in download_params:
+                r = self._request_with_retry(session, 'GET', get_url, params=download_params, timeout=480)
                 if r.text == '':
                     print('Empty file. Report ID:', report_id)
                 raw_text = r.text
@@ -476,7 +538,10 @@ class Report:
     def _parse_html_get_row(self, table, label):
         # For candidates, where pri/general distinction matters
         # label can be partial text or regex
-        row = table.find('td', text=re.compile(label)).parent
+        cell = table.find('td', text=re.compile(label)) if table else None
+        if cell is None or cell.parent is None:
+            return {'primary': 0.0, 'general': 0.0, 'total': 0.0}
+        row = cell.parent
         # replaces remove "$" and "," from strings
         pri = self._clean_value(row.find_all('td')[2].text)
         gen = self._clean_value(row.find_all('td')[3].text)
@@ -488,7 +553,10 @@ class Report:
 
     def _committee_parse_html_get_row(self, table, label):
         # label can be partial text or regex
-        row = table.find('td', text=re.compile(label)).parent
+        cell = table.find('td', text=re.compile(label)) if table else None
+        if cell is None or cell.parent is None:
+            return {'total': 0.0}
+        row = cell.parent
         # replaces remove "$" and "," from strings
         total = self._clean_value(row.find_all('td')[2].text)
         # Keeping extra hierarchy here to maintain parallelism w/ committee reports

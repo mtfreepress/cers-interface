@@ -1,17 +1,17 @@
-import json
-from datetime import datetime
-
 from models.cers_interface import Interface
 from models.cleaners import CommitteeCleaner
-from models.cleaners import CandidateCleaner
 
 cers = Interface()
 committee_cleaner = CommitteeCleaner()
 
 YEAR = '2026'
+RESUME_FROM_CACHE = True
 
 # PACS
-committees = cers.get_committees_with_spending(cycle=YEAR)
+committees = cers.get_committees_with_spending(
+    cycle=YEAR,
+    resumeFromCache=RESUME_FROM_CACHE,
+)
 committees.export(f'raw/{YEAR}/committees')
 committee_cleaner.clean(
     raw_directory=f'raw/{YEAR}/committees',
